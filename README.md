@@ -53,9 +53,28 @@ dsh plugin --profile web add link:"$(pwd)"
 
 > 从 0.2.0 之前的旧版升级过来：第一次打开手机页面需要重新扫码登录一次（Host authority 改成了稳定的 `127.0.0.1`，旧 Cookie 的 audience 不同）；全新安装无此问题，之后正常重启不用再扫。
 
+## EasyTier 准备（图形界面 GUI）
+
+本插件不安装 EasyTier，也不启动它。请先按官方 **GUI** 教程把电脑和手机接入同一个 EasyTier 虚拟网络；命令行组网、自建共享节点等其他玩法这里不展开，按官网自行探索。
+
+- EasyTier 官网：<https://www.easytier.cn/index.html>
+- 官方 GUI 安装/下载教程：<https://www.easytier.cn/guide/installation_gui.html>（下载页：<https://www.easytier.cn/guide/download.html>）
+- 官方 GUI「快速组网」：<https://www.easytier.cn/guide/gui/basic.html>
+
+1. **官网下载安装 GUI**：打开官网 → 下载页（或上面的 GUI 安装教程）→ 选对应操作系统和硬件架构的 **图形界面程序** 安装；手机端安装对应的 Android App（iOS 见官网 GUI 安装页的 App Store 链接）。Windows 低版本若缺 WebView2，按官网教程安装 WebView2 或 Edge；Android 界面异常先更新 WebView。
+2. **创建网络（第一台设备，通常是电脑）**：打开 EasyTier GUI → 点右上角「＋」新建网络 → 按官方「快速组网」截图填写：
+   - **网络名称**（建议用足够复杂、不易冲突的名字）
+   - **网络密码**
+   - **初始节点**（填你能连上的节点；可自建或使用共享节点，见官方文档。电脑和手机必须填同一个）
+   然后点「运行网络」。成功后界面会显示本机在该网络里的虚拟 IPv4（例如 `10.x.x.x`）；在「节点」里能看到对端。
+3. **加入网络（其他设备，比如手机）**：在手机上安装 EasyTier App → 同样点「＋」→ **填与第一台完全相同的网络名称、网络密码和同一个初始节点** → 点「运行网络」。
+   - EasyTier 节点**不区分服务端/客户端**，只要网络名称、网络密码、初始节点一致，就能互相发现并组网。
+   - 虚拟 IPv4 由 EasyTier 分配（默认开 DHCP）。电脑和手机的这些虚拟 IPv4 就是下面「使用」里要填/要访问的地址，**不是**它们平时连 Wi-Fi 的局域网 IP。
+4. 电脑和手机都显示运行成功后，再回到下面「使用」：把**电脑的虚拟 IPv4** 填进本插件的「EasyTier 远程访问」地址栏并保存，手机打开面板显示的 `https://<电脑虚拟IP>:<HTTPS端口>/`。
+
 ## 使用
 
-1. 确认 EasyTier 已启动、手机和电脑在同一虚拟网络。在电脑上找到 EasyTier 分配给本机的 IPv4 地址。
+1. 确认 EasyTier 已启动、手机和电脑在同一虚拟网络（还没装/没组网先看上一节）。在电脑的 EasyTier GUI 里找到分配给本机的虚拟 IPv4 地址。
 2. 桌面端 **设置 → EasyTier 远程访问**：地址栏填这个 IP → **保存地址**。状态变为「运行中」后，卡片上会显示：
    - 主访问地址 `https://<你的地址>:<HTTPS端口>/`（备用 HTTP 也会显示）；
    - 登录二维码（HTTPS 登录链接，扫码直接完成登录）；
