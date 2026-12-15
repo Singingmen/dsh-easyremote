@@ -9,6 +9,8 @@
 - **扫码直达**：面板给出用 HTTPS EasyTier 地址生成的“登录二维码 / 地址二维码”，以及可复制的登录链接；二维码在浏览器本地用内联的 qrcodegen 生成，不经过第三方服务。
 - **官方「远程连接」页**：在 Desktop 窗口里临时绕过 `dshDesktop` 检查，用官方客户端代码原样挂载 DSH 自带的「设置 → 远程连接」页（登录链接、配对申请等），不改 `app.asar`。
 - **断线自动重连**（0.2.1）：DSH 自带指数退避重试（500 ms → 10 s 封顶），但浏览器发出 `offline` 事件（手机切 Wi-Fi/蜂窝、锁屏挂起 WebView）后会**暂停重试等 `online`**；手机上这个恢复事件经常丢失，于是左下角停在「连接中断，点击立即重连」需要手动点。本插件的 bundle patch 把 `connection.recovery.followBrowserNetwork` 设为 `false`（同时保留原有 `trustedHosts: !!js ctx.webStartup.trustedHosts`），客户端就不再监听浏览器网络状态、不再因 offline 暂停，而是无限重试直到连上。刷新页面或重启后生效。
+- **配对申请（远程请求设备匹配）**（0.3.0）：面板新增「配对申请」卡片，直接列出官方匿名配对接口收到的待审批申请（配对码、来源 IP）并「批准 / 拒绝」。另一台设备打开 `https://<地址>:<端口>/` 未登录页面 → 点「申请设备配对」→ 把显示的 8 位配对码与桌面面板核对 → 批准，对方自动登录并拿到长期 Cookie。批准走官方 `remote.remoteConnection.pairingRequests/decidePairing` RPC；官方「设置 → 远程连接」页也能审批同一批申请。已验证整条链路：匿名申请 → 桌面批准 → 申请方 `/pairing/status` 返回 completed + Set-Cookie → 带该 Cookie 访问首页 200。
+- **设备管理 / 设备簿**（0.3.0）：面板列出 DSH 设备目录（`ctx.remote.deviceHub.list`，在线/离线/配对中/最近登录），可把设备「保存设备」写进插件自己的持久设备簿（`$DSH_HOME/easyremote/devices.json`）；同一 DSH 设备再次出现按 hub id 或同名合并更新、不产生重复。可手动添加/移除、重命名（API），并提供「合并重复设备」把同名或多条指向同一 DSH 设备的记录合并为一条（合并 hubIds、备注、元数据、最近登录时间）。
 
 适用 DSH：`0.3.0-rc.2`（`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`）。只在 Desktop 的 web 页面验证过。
 
@@ -35,6 +37,13 @@ dsh plugin --profile desktop add link:"$(pwd)"
 
 如果忘了地址/端口：面板上一直写着当前地址和 HTTP/HTTPS 端口；`state.json` 里也有。地址保存错导致“不在本机网卡上”时，改回正确 IP 或点「恢复自动探测」再保存。
 
+### 远程申请设备配对（不用扫码 / 不用 token）
+
+1. 另一台设备（手机）连上同一 EasyTier 网络，浏览器打开 `https://<地址>:<HTTPS端口>/`，首次接受自签证书后在登录页点「申请设备配对」。
+2. 手机页面显示 8 位配对码；桌面端 **设置 → EasyTier 远程访问 → 配对申请** 或官方 **设置 → 远程连接** 会列出同一个配对码（来源 IP）。
+3. 核对一致后点「批准」，手机页面自动完成登录并拿到长期 Cookie（与扫码/token 登录同一个 cookie 体系）。拒绝则点「拒绝」；配对码约 5 分钟过期，过期重新申请即可。
+4. 审批通过后，新设备会出现在「设备管理 → DSH 设备目录」里，可点「保存设备」写进插件设备簿。
+
 ## 配置
 
 Bundle 的 `cordis.patch.yml` 插入 `dsh-easyremote` 一行，可选 `config`（优先级低于面板里保存的地址与端口）：
@@ -55,6 +64,7 @@ Bundle 的 `cordis.patch.yml` 插入 `dsh-easyremote` 一行，可选 `config`�
 ## 持久状态放在哪
 
 - `$DSH_HOME/easyremote/state.json` — `{ version, address, httpPort, httpsPort }`。`DSH_HOME` 默认是 `~/.dsh`。删除该文件即可让插件重新自动分配端口/自动探测地址。
+- `$DSH_HOME/easyremote/devices.json` — 插件自己的设备簿 `{ version: 1, devices: [...] }`，每条含 `id/name/note/hubIds/kind/model/platform/browser/lastLoginAt/createdAt/updatedAt`。与 DSH 的实时设备目录分开保存；删除该文件即清空设备簿。
 - `$DSH_HOME/easyremote/tls/<address>/{cert.pem,key.pem}` — 该地址的自签证书与私钥（首次使用或快过期时生成；地址变了自动为新 IP 生成新证书）。
 - 登录 token 链接**不会**写盘或打日志：每次请求状态时通过官方 `webserver/entry-url` 事件现取。
 
@@ -89,7 +99,7 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 
 ## 目录与开发
 
-- `lib/index.js` — Host 半区（状态 API + HTTP/HTTPS/WS 反代 + 端口/地址持久化）
+- `lib/index.js` — Host 半区（状态 API + HTTP/HTTPS/WS 反代 + 端口/地址持久化 + 设备簿 API `/easyremote/api/devices`：`GET` 列表，`POST` 的 `action` 为 `add | save-hub | merge | remove | rename`）
 - `lib/tls.js` — 纯 Node 的自签 X.509 证书生成（DER 组装 + RSA-SHA256）
 - `src/client.js` — Client 半区源码；`src/qrcodegen.js` — 从 Profile 的 `qrcode.react@4.2.0` ESM 中摘出的 Project Nayuki `qrcodegen`（MIT）
 - `scripts/build-client.mjs` — 把上面两者合成 `lib/client.js`
@@ -98,7 +108,7 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 
 ```bash
 node scripts/build-client.mjs      # 改 src/client.js 后重建 lib/client.js
-node _selftest.mjs                 # 17 checks passed
+node _selftest.mjs                 # 18 checks passed
 ```
 
 ## License

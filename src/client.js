@@ -64,8 +64,16 @@ window.__ModuleLoader__.load({
       '.er-input{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:11px;line-height:16px;padding:5px 8px;border-radius:6px;border:.5px solid var(--dsw-alias-border-l3,rgba(128,128,128,.45));background:transparent;color:inherit;width:100%;box-sizing:border-box}',
       '.er-warn{font-size:12px;line-height:18px;color:#b26a00}',
       '.er-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
+      '.er-devRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-top:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.25));padding-top:8px}',
+      '.er-devRow:first-of-type{border-top:0;padding-top:0}',
+      '.er-devMain{display:flex;flex-direction:column;gap:2px;min-width:180px;flex:1 1 200px}',
+      '.er-devName{font-size:12px;font-weight:600;line-height:18px;word-break:break-word}',
+      '.er-code{font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);letter-spacing:1px;font-size:13px}',
       '.er-spacer{flex:1}',
     ].join('')
+
+    /** Services the panel reaches through the running client context (filled by apply). */
+    const clientServices = { remoteConnection: null, deviceHub: null }
 
     function describeError(error) {
       if (!error) return 'unknown error'
@@ -111,6 +119,45 @@ window.__ModuleLoader__.load({
       return ['启动失败', 'err']
     }
 
+    function remoteErrorText(result, fallback) {
+      if (result && result.error) return String(result.error.message || result.error.code || fallback)
+      return fallback
+    }
+
+    function formatPairingCode(code) {
+      const text = String(code || '')
+      return text.length === 8 ? text.slice(0, 4) + ' ' + text.slice(4) : text
+    }
+
+    function normalizeDeviceName(name) {
+      return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ')
+    }
+
+    function hubBrowserLabel(device) {
+      if (!device || !device.browser) return ''
+      return device.browser.name + (device.browser.version ? ' ' + device.browser.version : '')
+    }
+
+    function hubDeviceDisplay(device) {
+      if (!device) return '未命名设备'
+      const browser = hubBrowserLabel(device)
+      if (device.model) return String(device.model)
+      if (browser && device.platform) return browser + ' / ' + device.platform
+      if (browser) return browser
+      if (device.platform) return String(device.platform)
+      return String(device.kind || '未命名设备')
+    }
+
+    function hubDeviceStatus(device) {
+      const states = Array.isArray(device && device.states) ? device.states : []
+      if (states.some((state) => state.source === 'dsh/gateway' && state.status === 'live')) return '在线'
+      const admission = states.find((state) => state.source === 'dsh/admission')
+      if (admission?.status === 'pending') return '配对中'
+      if (admission?.status === 'preparing') return '准备中'
+      if (states.length > 0 && states.every((state) => state.source === 'dsh/gateway' && state.status === 'disconnected')) return '离线'
+      return ''
+    }
+
     function copyText(text) {
       const value = String(text)
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -143,6 +190,14 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState(null)
       const [saving, setSaving] = useState(false)
       const [saveMsg, setSaveMsg] = useState(null)
+      const [pairing, setPairing] = useState({ available: false, requests: [], error: null })
+      const [pairingBusy, setPairingBusy] = useState(null)
+      const [pairingMsg, setPairingMsg] = useState(null)
+      const [book, setBook] = useState({ devices: [], error: null })
+      const [hub, setHub] = useState({ status: 'loading', devices: [], currentDeviceId: null, error: null })
+      const [deviceBusy, setDeviceBusy] = useState(null)
+      const [deviceMsg, setDeviceMsg] = useState(null)
+      const [newDeviceName, setNewDeviceName] = useState('')
       const official = React.useSyncExternalStore(subscribeOfficial, getOfficialState, getOfficialState)
       const alive = useRef(true)
       const copyTimer = useRef(null)
@@ -215,6 +270,138 @@ window.__ModuleLoader__.load({
         void postConfig({ address: value }, '地址已保存，正在按新地址重启监听…')
       }, [draft, state, postConfig])
 
+      const loadPairing = useCallback(async () => {
+        const rc = clientServices.remoteConnection
+        if (!rc) { setPairing({ available: false, requests: [], error: null }); return }
+        try {
+          const result = await rc.pairingRequests(new AbortController().signal)
+          if (result && result.ok) {
+            setPairing({
+              available: true,
+              requests: Array.isArray(result.value && result.value.requests) ? result.value.requests : [],
+              error: null,
+            })
+          } else {
+            setPairing({ available: false, requests: [], error: remoteErrorText(result, '审批接口不可用') })
+          }
+        } catch (error) {
+          setPairing({ available: false, requests: [], error: describeError(error) })
+        }
+      }, [])
+
+      const loadDevices = useCallback(async () => {
+        try {
+          const res = await fetch(new URL('easyremote/api/devices', document.baseURI), {
+            credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' },
+          })
+          if (!res.ok) throw new Error('HTTP ' + res.status)
+          const json = await res.json()
+          if (json && json.ok === true) setBook({ devices: Array.isArray(json.devices) ? json.devices : [], error: null })
+          else setBook((prev) => ({ ...prev, error: '设备簿返回了异常结果' }))
+        } catch (error) {
+          setBook((prev) => ({ ...prev, error: describeError(error) }))
+        }
+        const dh = clientServices.deviceHub
+        if (!dh) { setHub({ status: 'unavailable', devices: [], currentDeviceId: null, error: null }); return }
+        try {
+          const result = await dh.list(new AbortController().signal)
+          if (result && result.ok) {
+            setHub({
+              status: 'ok',
+              devices: Array.isArray(result.value.devices) ? result.value.devices : [],
+              currentDeviceId: result.value.currentDeviceId || null,
+              error: null,
+            })
+          } else {
+            setHub({ status: 'error', devices: [], currentDeviceId: null, error: remoteErrorText(result, 'device hub unavailable') })
+          }
+        } catch (error) {
+          setHub({ status: 'error', devices: [], currentDeviceId: null, error: describeError(error) })
+        }
+      }, [])
+
+      useEffect(() => {
+        let gone = false
+        let pairTimer = null
+        const tickPair = () => {
+          void loadPairing().finally(() => { if (!gone) pairTimer = setTimeout(tickPair, 2500) })
+        }
+        tickPair()
+        void loadDevices()
+        const deviceTimer = setInterval(() => { if (!gone) void loadDevices() }, 6000)
+        return () => {
+          gone = true
+          if (pairTimer !== null) clearTimeout(pairTimer)
+          clearInterval(deviceTimer)
+        }
+      }, [loadPairing, loadDevices])
+
+      const decidePairing = useCallback(async (id, decision) => {
+        const rc = clientServices.remoteConnection
+        if (!rc) return
+        setPairingBusy(id)
+        setPairingMsg(null)
+        try {
+          const result = await rc.decidePairing(id, decision, new AbortController().signal)
+          if (result && result.ok) {
+            const outcome = result.value
+            setPairingMsg({
+              kind: outcome === 'approved' || outcome === 'denied' ? 'muted' : 'err',
+              text: outcome === 'approved' ? '已批准，对方设备会自动登录。' : outcome === 'denied' ? '已拒绝该申请。' : '该申请已失效（已取消、过期或已被处理）。',
+            })
+            setPairing((prev) => ({ ...prev, requests: prev.requests.filter((item) => item.id !== id) }))
+          } else {
+            setPairingMsg({ kind: 'err', text: '审批失败：' + remoteErrorText(result, '未知错误') })
+          }
+        } catch (error) {
+          setPairingMsg({ kind: 'err', text: '审批失败：' + describeError(error) })
+        } finally {
+          setPairingBusy(null)
+        }
+      }, [])
+
+      const deviceAction = useCallback(async (payload, okText) => {
+        setDeviceBusy(payload.action)
+        setDeviceMsg(null)
+        try {
+          const res = await fetch(new URL('easyremote/api/devices', document.baseURI), {
+            method: 'POST', credentials: 'same-origin', cache: 'no-store',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          const json = await res.json().catch(() => ({}))
+          if (!res.ok || json.ok !== true) throw new Error(json.error || ('HTTP ' + res.status))
+          if (Array.isArray(json.devices)) setBook({ devices: json.devices, error: null })
+          setDeviceMsg({ kind: 'muted', text: typeof okText === 'function' ? okText(json) : okText })
+        } catch (error) {
+          setDeviceMsg({ kind: 'err', text: '操作失败：' + describeError(error) })
+        } finally {
+          setDeviceBusy(null)
+        }
+      }, [])
+
+      const saveHubDevice = useCallback((device) => {
+        void deviceAction({
+          action: 'save-hub',
+          device: {
+            id: device.id,
+            name: hubDeviceDisplay(device),
+            kind: device.kind,
+            model: device.model,
+            platform: device.platform,
+            browser: hubBrowserLabel(device) || undefined,
+            lastLoginAt: device.lastLoginAt,
+          },
+        }, (json) => (json.merged ? '已合并到已保存的设备。' : '设备已保存到插件设备簿。'))
+      }, [deviceAction])
+
+      const addManualDevice = useCallback(() => {
+        const name = newDeviceName.trim()
+        if (name === '') { setDeviceMsg({ kind: 'err', text: '请输入设备名称' }); return }
+        void deviceAction({ action: 'add', name }, '已添加设备：' + name)
+        setNewDeviceName('')
+      }, [newDeviceName, deviceAction])
+
       if (state === null) {
         return h('section', { className: 'er-root' },
           h('style', null, css),
@@ -239,6 +426,16 @@ window.__ModuleLoader__.load({
         state.httpPort ? 'HTTP ' + state.httpPort : null,
         state.httpsPort ? 'HTTPS ' + state.httpsPort : null,
       ].filter(Boolean).join(' · ')
+      const duplicateCount = (() => {
+        const counts = new Map()
+        for (const item of book.devices) {
+          const key = normalizeDeviceName(item.name)
+          counts.set(key, (counts.get(key) || 0) + 1)
+        }
+        let extra = 0
+        for (const count of counts.values()) if (count > 1) extra += count - 1
+        return extra
+      })()
 
       return h('section', { className: 'er-root' },
         h('style', null, css),
@@ -357,6 +554,114 @@ window.__ModuleLoader__.load({
             h('div', { className: 'er-muted' }, '同一 Wi-Fi 下不能访问此地址；手机需先连上 EasyTier，并与本机处于同一虚拟网络。'),
           )
           : null,
+        h('div', { className: 'er-card' },
+          h('div', { className: 'er-cardTitle' }, '配对申请（远程请求设备匹配）'),
+          h('div', { className: 'er-muted' },
+            '另一台设备打开本页面的 HTTPS 地址，在登录页点「申请设备配对」，它会显示一个 8 位配对码。这里核对同一个配对码后点「批准」，对方设备会自动登录（无需扫码、无需粘贴 token）。官方「设置 → 远程连接」页里也能审批同一批申请。'),
+          pairing.error ? h('div', { className: 'er-err' }, '读取配对申请失败：' + pairing.error) : null,
+          pairing.requests.length === 0
+            ? (pairing.available
+              ? h('div', { className: 'er-muted' }, '当前没有待审批的申请。另一台设备申请后会出现在这里。')
+              : (pairing.error ? null : h('div', { className: 'er-muted' }, '正在连接审批通道…')))
+            : pairing.requests.map((request) => h('div', { className: 'er-devRow', key: request.id },
+              h('div', { className: 'er-devMain' },
+                h('div', { className: 'er-devName' }, '配对码 ', h('span', { className: 'er-code' }, formatPairingCode(request.code))),
+                h('div', { className: 'er-muted' }, '来源 IP ' + (request.sourceIp || '未知') + (request.authority ? ' · ' + request.authority : '')),
+              ),
+              h('button', {
+                type: 'button', className: 'er-btn primary', disabled: pairingBusy === request.id,
+                onClick: () => { void decidePairing(request.id, 'allow') },
+              }, pairingBusy === request.id ? '处理中…' : '批准'),
+              h('button', {
+                type: 'button', className: 'er-btn', disabled: pairingBusy === request.id,
+                onClick: () => { void decidePairing(request.id, 'deny') },
+              }, '拒绝'),
+            )),
+          pairingMsg ? h('div', { className: pairingMsg.kind === 'err' ? 'er-err' : 'er-muted' }, pairingMsg.text) : null,
+          h('div', { className: 'er-muted' }, '配对码有效期约 5 分钟，以对方申请页面的倒计时为准；过期后重新申请即可。'),
+        ),
+        h('div', { className: 'er-card' },
+          h('div', { className: 'er-cardTitle' }, '设备管理'),
+          h('div', { className: 'er-muted' },
+            '下面列出 DSH 当前设备目录里的设备（在线/离线/配对中）。把想记住的设备点「保存设备」写进插件自己的设备簿；同一台 DSH 设备再次出现只更新、不重复。手动添加同名的设备后，可用「合并重复设备」把它们并成一条。'),
+          hub.status === 'ok'
+            ? h('div', { className: 'er-muted' }, 'DSH 设备目录：' + hub.devices.length + ' 台')
+            : hub.status === 'error'
+              ? h('div', { className: 'er-err' }, '读取 DSH 设备目录失败：' + (hub.error || '未知错误'))
+              : hub.status === 'unavailable'
+                ? h('div', { className: 'er-muted' }, 'DSH 设备目录暂不可用（等待客户端设备服务就绪）…')
+                : h('div', { className: 'er-muted' }, '正在读取 DSH 设备目录…'),
+          hub.status === 'ok' && hub.devices.length === 0
+            ? h('div', { className: 'er-muted' }, 'DSH 设备目录为空。')
+            : null,
+          hub.status === 'ok'
+            ? hub.devices.map((device) => {
+              const display = hubDeviceDisplay(device)
+              // Only an explicit hub-id link counts as saved: another hub row with
+              // the same display name still offers「保存设备」, and saving it merges
+              // into the same book record (adding this hub id) on the Host side.
+              const saved = book.devices.some((item) => (item.hubIds || []).includes(device.id))
+              const status = hubDeviceStatus(device)
+              const parts = [
+                status, device.kind, device.platform, hubBrowserLabel(device),
+                device.lastLoginAt ? '最近登录 ' + new Date(device.lastLoginAt).toLocaleString('zh-CN') : null,
+              ].filter(Boolean)
+              return h('div', { className: 'er-devRow', key: device.id },
+                h('div', { className: 'er-devMain' },
+                  h('div', { className: 'er-devName' }, display + (hub.currentDeviceId === device.id ? '（当前设备）' : '')),
+                  h('div', { className: 'er-muted' }, parts.join(' · ') || '无更多信息'),
+                ),
+                saved
+                  ? h('span', { className: 'er-badge ok' }, '已保存')
+                  : h('button', {
+                    type: 'button', className: 'er-btn primary', disabled: deviceBusy === 'save-hub',
+                    onClick: () => { saveHubDevice(device) },
+                  }, '保存设备'),
+              )
+            })
+            : null,
+          h('div', { className: 'er-cardHead' },
+            h('div', { className: 'er-cardTitle' }, '插件设备簿（' + book.devices.length + ' 台）'),
+            h('span', { className: 'er-spacer' }),
+            h('button', {
+              type: 'button', className: 'er-btn', disabled: deviceBusy === 'merge' || duplicateCount === 0,
+              title: '把同名 / 同一 DSH 设备的多条记录合并成一条',
+              onClick: () => {
+                void deviceAction({ action: 'merge' }, (json) => (json.merged > 0 ? '已合并 ' + json.merged + ' 条重复设备。' : '没有发现重复设备。'))
+              },
+            }, '合并重复设备' + (duplicateCount ? '（' + duplicateCount + '）' : '')),
+          ),
+          book.error ? h('div', { className: 'er-err' }, '读取插件设备簿失败：' + book.error) : null,
+          book.devices.length === 0
+            ? h('div', { className: 'er-muted' }, '设备簿为空。可以从上面的 DSH 设备目录保存，或在下面手动添加。')
+            : book.devices.map((item) => h('div', { className: 'er-devRow', key: item.id },
+              h('div', { className: 'er-devMain' },
+                h('div', { className: 'er-devName' }, item.name),
+                h('div', { className: 'er-muted' },
+                  [item.note, item.kind, item.model, item.platform, item.browser,
+                    item.lastLoginAt ? '最近登录 ' + new Date(item.lastLoginAt).toLocaleString('zh-CN') : null].filter(Boolean).join(' · ') || '手动添加'),
+              ),
+              h('button', {
+                type: 'button', className: 'er-btn', disabled: deviceBusy === 'remove',
+                onClick: () => { void deviceAction({ action: 'remove', id: item.id }, '已移除设备。') },
+              }, '移除'),
+            )),
+          h('div', { className: 'er-row' },
+            h('input', {
+              className: 'er-input', value: newDeviceName,
+              placeholder: '手动添加设备名称（例如 我的手机）', 'aria-label': '新设备名称',
+              style: { maxWidth: '300px', flex: '1 1 220px' },
+              onChange: (event) => setNewDeviceName(event.target.value),
+              onKeyDown: (event) => { if (event.key === 'Enter') addManualDevice() },
+            }),
+            h('button', {
+              type: 'button', className: 'er-btn',
+              disabled: deviceBusy === 'add' || newDeviceName.trim() === '',
+              onClick: addManualDevice,
+            }, '添加设备'),
+          ),
+          deviceMsg ? h('div', { className: deviceMsg.kind === 'err' ? 'er-err' : 'er-muted' }, deviceMsg.text) : null,
+        ),
         h('div', { className: 'er-card' },
           h('div', { className: 'er-cardTitle' }, '官方「远程连接」'),
           h('div', { className: 'er-muted' },
@@ -510,6 +815,19 @@ window.__ModuleLoader__.load({
         void task
         return () => { cancelled = true }
       }, 'easyremote: official remote connection UI')
+
+      // The approval UI and device directory are reached through the official
+      // Remote namespaces mounted by the remote-connection / device-hub plugins.
+      ctx.inject(['remote.remoteConnection'], (scope) => {
+        const service = scope.remote.remoteConnection
+        clientServices.remoteConnection = service
+        return () => { if (clientServices.remoteConnection === service) clientServices.remoteConnection = null }
+      })
+      ctx.inject(['remote.deviceHub'], (scope) => {
+        const service = scope.remote.deviceHub
+        clientServices.deviceHub = service
+        return () => { if (clientServices.deviceHub === service) clientServices.deviceHub = null }
+      })
     }
 
     const exports = { apply, inject }

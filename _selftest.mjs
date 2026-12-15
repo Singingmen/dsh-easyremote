@@ -212,6 +212,34 @@ function callConfig(routes, payload) {
   })
 }
 
+function callApi(routes, path, method = 'GET', payload) {
+  return new Promise((resolve, reject) => {
+    const route = routes.get(path)
+    if (!route) return reject(new Error('no route ' + path))
+    let req
+    if (method === 'POST') {
+      req = Readable.from([Buffer.from(JSON.stringify(payload ?? {}))])
+      req.headers = { 'content-type': 'application/json' }
+    } else {
+      req = Readable.from([])
+      req.headers = {}
+    }
+    req.method = method
+    let status = 0
+    let body = ''
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      let parsed = null
+      try { parsed = body === '' ? null : JSON.parse(body) } catch { /* keep null */ }
+      resolve({ status, body: parsed, text: body })
+    }
+    const res = { writeHead(code) { status = code }, end(chunk) { if (chunk) body += chunk; finish() } }
+    Promise.resolve(route.handler(req, res)).then(() => { if (body !== '' || status !== 0) finish() }, reject)
+  })
+}
+
 const first = makeCtx()
 apply(first.ctx, { address: '127.0.0.1', httpPort: 0, httpsPort: 0 })
 
@@ -363,6 +391,41 @@ function httpRequest(port, path, headers = {}, scheme = 'http') {
   assert.equal(bad.body.ok, false)
   const notIp = await callConfig(first.routes, { address: 'hello' })
   assert.equal(notIp.status, 400)
+  passed++
+}
+{
+  // Device book: add -> duplicate merge -> save hub device -> remove.
+  const empty = await callApi(first.routes, '/easyremote/api/devices', 'GET')
+  assert.equal(empty.status, 200)
+  assert.equal(empty.body.devices.length, 0)
+  const a = await callApi(first.routes, '/easyremote/api/devices', 'POST', { action: 'add', name: '测试手机', note: '我的备注' })
+  assert.equal(a.body.devices.length, 1)
+  const b = await callApi(first.routes, '/easyremote/api/devices', 'POST', { action: 'add', name: ' 测试手机 ' })
+  assert.equal(b.body.devices.length, 2, 'manual add allows a duplicate so it can be merged deliberately')
+  const merged = await callApi(first.routes, '/easyremote/api/devices', 'POST', { action: 'merge' })
+  assert.equal(merged.body.merged, 1)
+  assert.equal(merged.body.devices.length, 1)
+  assert.match(merged.body.devices[0].note, /我的备注/)
+  const deviceId = merged.body.devices[0].id
+  const saved = await callApi(first.routes, '/easyremote/api/devices', 'POST', {
+    action: 'save-hub', device: { id: 'hub-1', name: '测试手机', kind: 'phone', platform: 'ios', lastLoginAt: 1700000000000 },
+  })
+  assert.equal(saved.body.merged, true)
+  assert.equal(saved.body.devices.length, 1)
+  assert.deepEqual(saved.body.devices[0].hubIds, ['hub-1'])
+  const savedAgain = await callApi(first.routes, '/easyremote/api/devices', 'POST', {
+    action: 'save-hub', device: { id: 'hub-1', name: '换了名字', kind: 'phone', lastLoginAt: 1800000000000 },
+  })
+  assert.equal(savedAgain.body.devices.length, 1)
+  assert.equal(savedAgain.body.devices[0].name, '测试手机')
+  assert.equal(savedAgain.body.devices[0].lastLoginAt, 1800000000000)
+  const renamed = await callApi(first.routes, '/easyremote/api/devices', 'POST', { action: 'rename', id: deviceId, name: '我的手机' })
+  assert.equal(renamed.body.devices[0].name, '我的手机')
+  const book = JSON.parse(readFileSync(join(dataHome, 'devices.json'), 'utf8'))
+  assert.equal(book.devices.length, 1)
+  assert.equal(book.devices[0].name, '我的手机')
+  const removed = await callApi(first.routes, '/easyremote/api/devices', 'POST', { action: 'remove', id: deviceId })
+  assert.equal(removed.body.devices.length, 0)
   passed++
 }
 

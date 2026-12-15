@@ -1,6 +1,6 @@
 {
   "name": "dsh-easyremote",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "DSH plugin: publish the Desktop Host on an EasyTier virtual-network address with stable HTTP + HTTPS ports, a persisted device login across restarts, QR login links, and the official Remote connection settings page in the Desktop window.",
   "type": "module",
