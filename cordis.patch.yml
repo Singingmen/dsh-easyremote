@@ -14,3 +14,13 @@
 - id: remote-connection
   config:
     logoutRealm: dsh-easyremote
+# Remote / mobile browsers often fire `offline` when the screen sleeps or the
+# network switches, and may never deliver the matching `online` event. DSH's
+# default recovery policy then *pauses* retries until the bottom-left
+# "reconnect" button is clicked. Keep retrying regardless of the browser's
+# network report; backoff is still exponential (500 ms → 10 s cap).
+- id: connection
+  config:
+    trustedHosts: !!js ctx.webStartup.trustedHosts
+    recovery:
+      followBrowserNetwork: false

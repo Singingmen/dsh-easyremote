@@ -8,6 +8,7 @@
 - **设备保存，重启不用再扫码**：登录一次后，Desktop Host 重启即使 web 端口从 62452 变成别的随机数，手机端的登录 Cookie 仍然有效（默认约 30 天）。实现见下文「登录为什么会持久」。
 - **扫码直达**：面板给出用 HTTPS EasyTier 地址生成的“登录二维码 / 地址二维码”，以及可复制的登录链接；二维码在浏览器本地用内联的 qrcodegen 生成，不经过第三方服务。
 - **官方「远程连接」页**：在 Desktop 窗口里临时绕过 `dshDesktop` 检查，用官方客户端代码原样挂载 DSH 自带的「设置 → 远程连接」页（登录链接、配对申请等），不改 `app.asar`。
+- **断线自动重连**（0.2.1）：DSH 自带指数退避重试（500 ms → 10 s 封顶），但浏览器发出 `offline` 事件（手机切 Wi-Fi/蜂窝、锁屏挂起 WebView）后会**暂停重试等 `online`**；手机上这个恢复事件经常丢失，于是左下角停在「连接中断，点击立即重连」需要手动点。本插件的 bundle patch 把 `connection.recovery.followBrowserNetwork` 设为 `false`（同时保留原有 `trustedHosts: !!js ctx.webStartup.trustedHosts`），客户端就不再监听浏览器网络状态、不再因 offline 暂停，而是无限重试直到连上。刷新页面或重启后生效。
 
 适用 DSH：`0.3.0-rc.2`（`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`）。只在 Desktop 的 web 页面验证过。
 
@@ -49,7 +50,7 @@ Bundle 的 `cordis.patch.yml` 插入 `dsh-easyremote` 一行，可选 `config`�
     enabled: true
 ```
 
-同一份 `cordis.patch.yml` 还给 DSH 自带的 `authentication-token` 与 `remote-connection` 两行设置了 `logoutRealm: dsh-easyremote`（见下）。
+同一份 `cordis.patch.yml` 还给 DSH 自带的 `authentication-token` 与 `remote-connection` 两行设置了 `logoutRealm: dsh-easyremote`（见下），并给 `connection` 行设置了 `recovery.followBrowserNetwork: false`（断线自动重连，见上；`trustedHosts` 原样保留）。这三处都只在加载本 bundle 时生效，停用插件即恢复 DSH 默认。
 
 ## 持久状态放在哪
 
@@ -84,6 +85,7 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 - 同一个监听端口只服务这一个 DSH Host；地址可随时在面板修改。
 - 官方「远程连接」页的地址/邀请基于 `webApp.getAdvertisedUrl()`（回环），所以其二维码邀请仍无法用于跨设备；跨设备登录二维码用本插件面板提供的。
 - 依赖 `node:crypto` 的 RSA 密钥生成（首次 HTTPS 启动约几十毫秒到数百毫秒）；无外部 npm 依赖（除从 DSH 运行时取得的 React 与官方 `qrcode.react` 内联的 qrcodegen）。
+- 断线自动重连是 DSH `client-connection` 的既有恢复循环 + 本插件改的一个 `followBrowserNetwork` 开关，只改变「offline 后是否暂停重试」，不会改变退避时长，也不解决网络本身长期断开；完全离线时客户端会一直按退避重试（最多每 10 秒一次）直到恢复。修改后需刷新页面或重启客户端才会读到新配置。
 
 ## 目录与开发
 
