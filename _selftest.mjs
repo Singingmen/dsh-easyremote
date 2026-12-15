@@ -35,7 +35,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 // --- pure helpers ----------------------------------------------------------
 {
   assert.deepEqual(normalizeConfig(undefined), {
-    enabled: true, tls: true, interfacePrefix: 'et_', address: null, httpPort: null, httpsPort: null,
+    enabled: true, tls: true, optimize: true, interfacePrefix: 'et_', address: null, httpPort: null, httpsPort: null,
   })
   assert.equal(normalizeConfig({ port: 4000 }).httpPort, 4000)
   assert.equal(normalizeConfig({ httpPort: 4001 }).httpPort, 4001)
@@ -426,6 +426,106 @@ function httpRequest(port, path, headers = {}, scheme = 'http') {
   assert.equal(book.devices[0].name, '我的手机')
   const removed = await callApi(first.routes, '/easyremote/api/devices', 'POST', { action: 'remove', id: deviceId })
   assert.equal(removed.body.devices.length, 0)
+  passed++
+}
+
+// --- remote asset optimizer: Office deferral + Brotli ----------------------
+{
+  const assetsMod = await import('./lib/assets.js')
+  const {
+    createAssetOptimizer, prepareOfficeSource, deferOfficeInBundle, rewritePluginUrls,
+    officeEntryUrl, selectEncoding, stripOptimizationFlag, OFFICE_MODULE_ID,
+  } = assetsMod
+  const { gzipSync, gunzipSync, brotliDecompressSync } = await import('node:zlib')
+
+  assert.equal(selectEncoding('gzip, deflate'), 'gzip')
+  assert.equal(selectEncoding('gzip, br'), 'br')
+  assert.equal(selectEncoding('br;q=0.5, gzip;q=1'), 'gzip')
+  assert.equal(selectEncoding(''), 'identity')
+
+  const officeBody = 'window.__ModuleLoader__.load({\n'
+    + '  id: ' + JSON.stringify(OFFICE_MODULE_ID) + ',\n'
+    + '  factory(require) { return { inject: [], apply() {}, officeViewers() { return [] } } },\n'
+    + '});'
+  const bundle = 'window.__ModuleLoader__.load({ id: "@deepseek-ai/dsh-x", factory() { return {} } });\n'
+    + officeBody + '\n'
+    + 'window.__ModuleLoader__.load({ id: "@deepseek-ai/dsh-y", factory() { return {} } });'
+  const prepared = prepareOfficeSource(officeBody)
+  assert.ok(prepared !== null)
+  assert.match(prepared.stub, /__easyremote_assets\/office-/)
+  assert.equal(prepareOfficeSource('console.log(1)'), null)
+
+  const deferred = deferOfficeInBundle(bundle, prepared)
+  assert.equal(deferred.deferred, true)
+  assert.ok(!deferred.source.includes('officeViewers() { return [] }'))
+  assert.ok(deferred.source.includes('dsh-y'))
+  assert.equal(deferOfficeInBundle(bundle, null).deferred, false)
+
+  const html = '<script>window.__DSH_BOOT__ = '
+    + JSON.stringify({ entries: [{ id: OFFICE_MODULE_ID, url: 'plugins/??' + OFFICE_MODULE_ID + '/client.js&rev=abc' }] })
+    + '</script><link href="./plugins/??@x/client.js&rev=1">'
+  assert.match(officeEntryUrl(html), /rev=abc$/)
+  assert.match(rewritePluginUrls(html, 'v1-hash'), /rev=1&_er=v1-hash/)
+  assert.equal(stripOptimizationFlag('/plugins/??a/client.js&rev=1&_er=v1-hash'), '/plugins/??a/client.js&rev=1')
+
+  const fetched = []
+  const optimizer = createAssetOptimizer({
+    log: { warn() {} },
+    fetchUpstream: async (url) => {
+      fetched.push(url)
+      return { status: 200, headers: { 'content-type': 'text/javascript' }, body: Buffer.from(officeBody) }
+    },
+  })
+  const fakeRes = () => {
+    const out = { status: 0, headers: null, body: null, ended: false }
+    out.writeHead = (code, headers) => { out.status = code; out.headers = headers }
+    out.end = (chunk) => { out.body = chunk ?? null; out.ended = true }
+    out.destroy = () => { out.ended = true }
+    return out
+  }
+  const fakeUpstream = (buf, headers) => Object.assign(Readable.from([buf]), { statusCode: 200, headers })
+
+  // 1) HTML shell: rewrite plugin URLs and read the Office module source.
+  const resHtml = fakeRes()
+  const handledHtml = await optimizer.respond(
+    { method: 'GET', url: '/', headers: { 'accept-encoding': 'br' } },
+    resHtml, fakeUpstream(Buffer.from(html), { 'content-type': 'text/html; charset=utf-8' }),
+  )
+  assert.equal(handledHtml, true)
+  assert.equal(fetched.length, 1)
+  assert.match(fetched[0], /rev=abc$/)
+  assert.equal(resHtml.headers['x-easyremote-assets'], 'deferred-office-shell')
+  assert.match(brotliDecompressSync(resHtml.body).toString('utf8'), /_er=v1-/)
+
+  // 2) Combined plugin bundle: the Office module is replaced by the stub.
+  const resBundle = fakeRes()
+  const handledBundle = await optimizer.respond(
+    { method: 'GET', url: '/plugins/??a,b&rev=c&_er=x', headers: { 'accept-encoding': 'gzip, br' } },
+    resBundle, fakeUpstream(gzipSync(Buffer.from(bundle)), { 'content-type': 'text/javascript; charset=utf-8', 'content-encoding': 'gzip' }),
+  )
+  assert.equal(handledBundle, true)
+  assert.equal(resBundle.headers['x-easyremote-assets'], 'office-deferred')
+  assert.equal(resBundle.headers['content-encoding'], 'br')
+  const deferredBody = brotliDecompressSync(resBundle.body).toString('utf8')
+  assert.ok(!deferredBody.includes('officeViewers() { return [] }'))
+  assert.match(deferredBody, /dsh-y/)
+
+  // 3) On-demand Office asset, its content revision, and a 304 round trip.
+  const resOffice = fakeRes()
+  assert.equal(await optimizer.serveBeforeUpstream({ method: 'GET', url: prepared.url, headers: { 'accept-encoding': 'gzip' } }, resOffice), true)
+  assert.equal(resOffice.status, 200)
+  assert.equal(resOffice.headers['x-easyremote-assets'], 'office-on-demand')
+  const fullSource = gunzipSync(resOffice.body).toString('utf8')
+  assert.match(fullSource, /@easyremote\/office-/)
+  assert.ok(!fullSource.includes(JSON.stringify(OFFICE_MODULE_ID) + ','))
+
+  const resCached = fakeRes()
+  const cached = await optimizer.serveBeforeUpstream(
+    { method: 'GET', url: '/plugins/??a,b&rev=c&_er=x', headers: { 'accept-encoding': 'br', 'if-none-match': resBundle.headers.etag } },
+    resCached,
+  )
+  assert.equal(cached, true)
+  assert.equal(resCached.status, 304)
   passed++
 }
 

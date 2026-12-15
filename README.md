@@ -11,6 +11,7 @@
 - **断线自动重连**（0.2.1）：DSH 自带指数退避重试（500 ms → 10 s 封顶），但浏览器发出 `offline` 事件（手机切 Wi-Fi/蜂窝、锁屏挂起 WebView）后会**暂停重试等 `online`**；手机上这个恢复事件经常丢失，于是左下角停在「连接中断，点击立即重连」需要手动点。本插件的 bundle patch 把 `connection.recovery.followBrowserNetwork` 设为 `false`（同时保留原有 `trustedHosts: !!js ctx.webStartup.trustedHosts`），客户端就不再监听浏览器网络状态、不再因 offline 暂停，而是无限重试直到连上。刷新页面或重启后生效。
 - **配对申请（远程请求设备匹配）**（0.3.0）：面板新增「配对申请」卡片，直接列出官方匿名配对接口收到的待审批申请（配对码、来源 IP）并「批准 / 拒绝」。另一台设备打开 `https://<地址>:<端口>/` 未登录页面 → 点「申请设备配对」→ 把显示的 8 位配对码与桌面面板核对 → 批准，对方自动登录并拿到长期 Cookie。批准走官方 `remote.remoteConnection.pairingRequests/decidePairing` RPC；官方「设置 → 远程连接」页也能审批同一批申请。已验证整条链路：匿名申请 → 桌面批准 → 申请方 `/pairing/status` 返回 completed + Set-Cookie → 带该 Cookie 访问首页 200。
 - **设备管理 / 设备簿**（0.3.0）：面板列出 DSH 设备目录（`ctx.remote.deviceHub.list`，在线/离线/配对中/最近登录），可把设备「保存设备」写进插件自己的持久设备簿（`$DSH_HOME/easyremote/devices.json`）；同一 DSH 设备再次出现按 hub id 或同名合并更新、不产生重复。可手动添加/移除、重命名（API），并提供「合并重复设备」把同名或多条指向同一 DSH 设备的记录合并为一条（合并 hubIds、备注、元数据、最近登录时间）。
+- **首屏瘦身：Office 预览按需加载 + Brotli**（0.4.0）：Desktop 的第三方插件 `@huanlin/dsh-plugin-better-sidebar-plugin-office` 单文件 22.4 MB（gzip 后 5.4 MB），却只在打开 docx/xlsx/pptx 时才需要。反代把它在首屏组合包里替换成一个轻量占位（保留三个查看器注册），真正实现改为按内容寻址的 `/__easyremote_assets/office-<hash>.js`，首次打开文档时才下载（Brotli 3.47 MiB / gzip 4.25 MiB）。同时对首屏 JS/CSS 按客户端协商做 Brotli Q6 / gzip Q6，带内容 ETag 与 304、64 MiB 内存缓存，并在 HTML 的插件地址追加 `_er=<rev>` 破旧缓存、转发时剥掉。实测经 EasyTier 反代：首屏组合包 **11.12 MiB → 3.99 MiB**，浏览器实际首屏加载 **15.4 MiB → 6.76 MiB（-56%）**。
 
 适用 DSH：`0.3.0-rc.2`（`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`）。目前只在 **Windows 11 + DSH Desktop 0.3.0-rc.2** 实机验证；macOS / Linux、`dsh web` profile 以及真实 iOS / Android 手机尚未实测，见文末「普适性与验证范围」。
 
@@ -106,6 +107,7 @@ Bundle 的 `cordis.patch.yml` 插入 `dsh-easyremote` 一行，可选 `config`�
     httpsPort: 57382
     interfacePrefix: et_    # 自动探测的网卡名前缀
     tls: true               # false 则只开 HTTP
+    optimize: true          # 首屏 Office 按需加载 + Brotli；false 则完全透传
     enabled: true
 ```
 
@@ -116,6 +118,7 @@ Bundle 的 `cordis.patch.yml` 插入 `dsh-easyremote` 一行，可选 `config`�
 - `$DSH_HOME/easyremote/state.json` — `{ version, address, httpPort, httpsPort }`。`DSH_HOME` 默认是 `~/.dsh`。删除该文件即可让插件重新自动分配端口/自动探测地址。
 - `$DSH_HOME/easyremote/devices.json` — 插件自己的设备簿 `{ version: 1, devices: [...] }`，每条含 `id/name/note/hubIds/kind/model/platform/browser/lastLoginAt/createdAt/updatedAt`。与 DSH 的实时设备目录分开保存；删除该文件即清空设备簿。
 - `$DSH_HOME/easyremote/tls/<address>/{cert.pem,key.pem}` — 该地址的自签证书与私钥（首次使用或快过期时生成；地址变了自动为新 IP 生成新证书）。
+- `$DSH_HOME/easyremote` 下没有首屏缓存文件：优化后的响应只放在进程内存里（上限 64 MiB），重启即失效。
 - 登录 token 链接**不会**写盘或打日志：每次请求状态时通过官方 `webserver/entry-url` 事件现取。
 
 ## 登录为什么会持久（实现要点）
@@ -149,6 +152,8 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 
 ## 已知限制与维护点
 
+- Office 延迟加载依赖三件事同时成立：官方 web-server 把插件模块打成 `plugins/??…` 组合包、Office 模块源码以 `window.__ModuleLoader__.load({ id: '@huanlin/dsh-plugin-better-sidebar-plugin-office' … })` 开头、且该段在组合包里逐字节只出现一次。任一条件不满足（插件升级改了形状、DSH 改了打包方式）就自动退回原样透传，页面照常可用，只是不再省那 5.4 MiB；这属于「静默降级」而非报错，排查时看响应头 `x-easyremote-assets` 是否为 `office-deferred`。
+- 首屏优化只在手机/远程入口生效的路径上做转换（HTML、`plugins/??`、`/assets/*`、`/__easyremote_assets/*`）；`/api`、WebSocket、配对页与非 200 响应一律原样透传。
 - 依赖 0.3.0-rc.2 的内部细节：`dshDesktop` 不可配置；官方 remote-connection client bundle 的源码可 `fetch`；`window.__ModuleLoader__.load` 可临时替换；`modules.makeRequire(owner, edges, cb)`；`ctx.remote[Symbol.for('cordis.original')]` 拿到 raw 服务后可以临时给它定义 own `$mount` no-op。官方升级后若这些变了，官方「远程连接」页会启用失败（面板显示「官方页启用失败：…」），本插件自己的面板/反代/HTTPS 不受影响。
 - 自签 HTTPS 的浏览器警告无法避免（没有公共 CA 能给私有 EasyTier IP 签发）。如果需要完全无警告，可以把生成的 `cert.pem` 装进手机系统信任列表（Android：设置 → 安全 → 加密与凭据 → 安装证书；iOS：设置 → 通用 → 关于本机 → 证书信任设置）。这是可选操作。
 - 同一个监听端口只服务这一个 DSH Host；地址可随时在面板修改。
@@ -159,6 +164,7 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 ## 目录与开发
 
 - `lib/index.js` — Host 半区（状态 API + HTTP/HTTPS/WS 反代 + 端口/地址持久化 + 设备簿 API `/easyremote/api/devices`：`GET` 列表，`POST` 的 `action` 为 `add | save-hub | merge | remove | rename`）
+- `lib/assets.js` — 首屏优化（Office 模块延迟加载 + Brotli/gzip 协商 + ETag/304 + 内容寻址的按需资源路由）
 - `lib/tls.js` — 纯 Node 的自签 X.509 证书生成（DER 组装 + RSA-SHA256）
 - `src/client.js` — Client 半区源码；`src/qrcodegen.js` — 从 Profile 的 `qrcode.react@4.2.0` ESM 中摘出的 Project Nayuki `qrcodegen`（MIT）
 - `scripts/build-client.mjs` — 把上面两者合成 `lib/client.js`
@@ -167,7 +173,7 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 
 ```bash
 node scripts/build-client.mjs      # 改 src/client.js 后重建 lib/client.js
-node _selftest.mjs                 # 18 checks passed
+node _selftest.mjs                 # 19 checks passed
 ```
 
 ## License

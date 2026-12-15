@@ -455,6 +455,14 @@ window.__ModuleLoader__.load({
               type: 'button', className: 'er-btn', onClick: () => { void load() }, disabled: busy,
             }, busy ? '刷新中…' : '刷新状态')),
           state.upstream ? h('div', { className: 'er-muted' }, '上游：' + state.upstream) : null,
+          state.optimize
+            ? h('div', { className: 'er-muted' },
+              '首屏优化：' + (state.optimize.enabled
+                ? (state.optimize.officeDeferred
+                  ? 'Office 预览按需加载 + Brotli/gzip 压缩'
+                  : '压缩已开启，Office 模块待首屏请求后接管')
+                : '已关闭（optimize: false）'))
+            : null,
           state.error ? h('div', { className: 'er-err' }, '错误：' + state.error) : null,
           failure ? h('div', { className: 'er-err' }, '刷新失败：' + failure) : null,
           state.phase === 'waiting'
