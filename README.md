@@ -12,17 +12,46 @@
 - **配对申请（远程请求设备匹配）**（0.3.0）：面板新增「配对申请」卡片，直接列出官方匿名配对接口收到的待审批申请（配对码、来源 IP）并「批准 / 拒绝」。另一台设备打开 `https://<地址>:<端口>/` 未登录页面 → 点「申请设备配对」→ 把显示的 8 位配对码与桌面面板核对 → 批准，对方自动登录并拿到长期 Cookie。批准走官方 `remote.remoteConnection.pairingRequests/decidePairing` RPC；官方「设置 → 远程连接」页也能审批同一批申请。已验证整条链路：匿名申请 → 桌面批准 → 申请方 `/pairing/status` 返回 completed + Set-Cookie → 带该 Cookie 访问首页 200。
 - **设备管理 / 设备簿**（0.3.0）：面板列出 DSH 设备目录（`ctx.remote.deviceHub.list`，在线/离线/配对中/最近登录），可把设备「保存设备」写进插件自己的持久设备簿（`$DSH_HOME/easyremote/devices.json`）；同一 DSH 设备再次出现按 hub id 或同名合并更新、不产生重复。可手动添加/移除、重命名（API），并提供「合并重复设备」把同名或多条指向同一 DSH 设备的记录合并为一条（合并 hubIds、备注、元数据、最近登录时间）。
 
-适用 DSH：`0.3.0-rc.2`（`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`）。只在 Desktop 的 web 页面验证过。
+适用 DSH：`0.3.0-rc.2`（`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`）。目前只在 **Windows 11 + DSH Desktop 0.3.0-rc.2** 实机验证；macOS / Linux、`dsh web` profile 以及真实 iOS / Android 手机尚未实测，见文末「普适性与验证范围」。
 
-## 安装
+## 安装（给别人用）
 
-把本目录作为普通 DSH profile bundle 安装即可（本机用的是 `plugin_manager install_bundle`，或等价地 `dsh plugin --profile <name> add link:<绝对路径>`）。装好后重启桌面端（或让 profile 重新组合）。
+**先决条件**
+
+- 电脑端 DSH Desktop `0.3.0-rc.2`（本插件依赖它内部的官方远程连接 / 设备目录接口；DSH 0.4+ 未验证）。
+- 电脑和手机都已加入 **同一个 EasyTier 虚拟网络**（插件不带 EasyTier，也不负责启动它）。
+- 插件**没有发布到 npm**（`package.json` 里 `private: true`），从 GitHub 安装：`github:Singingmen/dsh-easyremote`。
+
+### DSH Desktop
+
+1. 在桌面端打开 **设置 → 插件**（左侧「插件」入口也行）的安装框，填 `github:Singingmen/dsh-easyremote` 安装；或者在任意会话里让 agent 用 `plugin_manager` 的 `install_bundle`，目标 spec 同样填 `github:Singingmen/dsh-easyremote`。装好后确认插件列表里 `dsh-easyremote` 处于启用状态。
+2. **完全退出并重启 DSH Desktop**。
+3. 打开 **设置 → EasyTier 远程访问**，按下面「使用」填本机 EasyTier 地址并保存。
+
+### 命令行 / `dsh web`
+
+已在使用 `web` profile 的机器：
 
 ```bash
-dsh plugin --profile desktop add link:"$(pwd)"
+dsh plugin --profile web add github:Singingmen/dsh-easyremote
+# 重启正在跑的 dsh web
 ```
 
-装完需要**重启一次** DSH。升级到 0.2.0 后第一次打开手机页面，需要重新扫码登录一次（因为 Host authority 改成了稳定的 `127.0.0.1`，旧 Cookie 的 audience 不同）；之后正常重启就不用再扫了。
+（`dsh plugin` 会把参数转交 pnpm；已在临时 `DSH_HOME` 里实测 `github:Singingmen/dsh-easyremote` 安装成功。`dsh web` 下的设置页与反代按代码应能工作，但本版本未实机验证。）
+
+### 本地开发 / 从源码
+
+```bash
+git clone https://github.com/Singingmen/dsh-easyremote.git
+cd dsh-easyremote
+# 给 dsh web：
+dsh plugin --profile web add link:"$(pwd)"
+# Desktop 用桌面端「插件」安装框或 plugin_manager install_bundle 填入 link:<这个目录的绝对路径>
+```
+
+装完都要**重启一次** DSH Desktop（或重启对应 profile）。Desktop 的 `desktop` profile 由 Electron 客户端独占，不能直接 `dsh plugin --profile desktop add`；请走桌面端插件入口或 `plugin_manager`。
+
+> 从 0.2.0 之前的旧版升级过来：第一次打开手机页面需要重新扫码登录一次（Host authority 改成了稳定的 `127.0.0.1`，旧 Cookie 的 audience 不同）；全新安装无此问题，之后正常重启不用再扫。
 
 ## 使用
 
@@ -34,6 +63,8 @@ dsh plugin --profile desktop add link:"$(pwd)"
 3. 手机浏览器首次打开 HTTPS 地址会提示“证书不受信任/连接不是私密连接”（自签证书的正常提示），选择「高级 → 继续前往」接受即可。
 4. 下次桌面端重启后：手机直接打开同一个 HTTPS 地址（或书签）即可，无需重新扫码。桌面端 web 端口变化不影响；本插件端口已固化。
 5. 桌面端设置里还会多出官方 **远程连接** 页。注意它的访问地址/登录链接是 DSH 自己公布的 `127.0.0.1:<随机端口>`，在桌面里会提示「当前地址无法用于跨设备登录」；跨设备请用本插件面板的二维码与链接。
+6. （可选）**设备管理**：面板列出 DSH 设备目录，点「保存设备」写进插件设备簿；可手动添加 / 移除，并可「合并重复设备」。
+7. （可选）**配对申请**：手机登录页点「申请设备配对」→ 电脑面板核对 8 位配对码后点「批准」，手机自动登录（见下）。
 
 如果忘了地址/端口：面板上一直写着当前地址和 HTTP/HTTPS 端口；`state.json` 里也有。地址保存错导致“不在本机网卡上”时，改回正确 IP 或点「恢复自动探测」再保存。
 
@@ -87,6 +118,15 @@ DSH 的 token 登录有三处跟“端口”绑在一起：
 - 转发前只把 Host/Origin/Referer 改成稳定 loopback authority；响应方向把上游绝对 `Location` 改写回公开源并去掉 `Set-Cookie` 的 `Domain=`。
 - HTTPS 为自签证书：首次连接手机浏览器会警告，接受后加密传输 token 与 Cookie。请只在自己信任的网络里使用；登录链接等同于 owner 凭据，勿外发。
 - 停用插件即关闭两个监听、移除路由和设置页；`logoutRealm` 覆盖只在加载本 bundle 时生效。
+
+## 普适性与验证范围
+
+- **已验证**：Windows 11 + DSH Desktop 0.3.0-rc.2，电脑端设置 / HTTPS 反代 / 手机方向（Node HTTPS 客户端模拟）登录、扫码 token 换 Cookie、配对申请全链路；设备管理在普通浏览器（经代理登录的 Chromium）验证了渲染与保存，桌面窗口的设置页正常渲染（新卡片在下方滚动区，未逐一在桌面窗口里点击）。
+- **没有实机验证**：macOS / Linux 桌面、`dsh web` 的浏览器页面、真实 iOS / Android 手机浏览器。按实现它们应能工作：反代、TLS、设备簿是纯 Node；`dsh web` 下不会走 Desktop 的官方页重挂逻辑（官方「远程连接」页本来就在）。
+- **EasyTier 网卡名**：自动探测只认名称以 `et_` 开头的网卡（`interfacePrefix` 可配置）；Linux / macOS 上 EasyTier 网卡名可能不同，此时在面板手动填本机 EasyTier IPv4（候选列表会列出本机所有网卡 IPv4），或把 `interfacePrefix` 改成对应前缀。多网卡 / 多 VPN 并存时自动挑第一个 `et_*` IPv4，保存前核对一下面板列出的地址。
+- **DSH 版本耦合**：`connection` 的 config 覆写依赖官方 web-app 行与 `ctx.webStartup.trustedHosts`；Desktop 的官方页重挂依赖 `dshDesktop` 全局、`window.__ModuleLoader__`、`remote.$mount` 等内部细节。升级到 0.4 前先读 changelog / 等适配；异常时插件自己的面板/反代通常仍可用，只有官方页重挂或 `connection` 补丁可能失效。
+- **界面语言**：目前面板文案以中文为主（locale 里有英文字符串，但面板还有中文硬编码）；非中文用户能用但界面不完整英文化。
+- **不绑定机器**：仓库里没有写死 IP / 机器名 / 路径；地址、端口、证书、设备簿都在各自用户的 `$DSH_HOME/easyremote/` 下生成。默认端口 57380/57382 被占用时首次会自动改用系统空闲端口并固化。
 
 ## 已知限制与维护点
 
