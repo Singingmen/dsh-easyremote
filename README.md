@@ -1,0 +1,104 @@
+# dsh-easyremote
+
+让手机 / 另一台设备通过 **EasyTier 虚拟网** 访问这台电脑上的 DSH Desktop Host —— 自带 HTTPS、固定端口、长期登录，并在桌面窗口里把官方「远程连接」设置页放出来。
+
+- **只填一个地址就能用**：在「设置 → EasyTier 远程访问」里填本机在 EasyTier 中的 IPv4 地址并保存。插件只监听这个地址。没有保存地址时会自动探测名称以 `et_` 开头的网卡（`et_1 → 192.0.2.10` 这类）作为默认值；面板还会列出本机所有网卡 IPv4 供一键填入。
+- **HTTP + HTTPS**：同一地址上同时监听 HTTP（默认 57380）和 HTTPS（默认 57382，自签证书，SAN 为所填 IP）。HTTPS 证书首次使用时由插件用 `node:crypto` 现场生成（RSA-2048、SAN=IP、约 800 天有效）并保存在本机，不依赖 OpenSSL，不需要联网。
+- **端口自动分配并固化**：首次启动优先用 57380 / 57382；若已被占用则向系统要空闲端口。最终选定的端口写进 `$DSH_HOME/easyremote/state.json`，之后重启保持同一组端口（外部占用导致冲突时可在面板点「重新分配端口」）。
+- **设备保存，重启不用再扫码**：登录一次后，Desktop Host 重启即使 web 端口从 62452 变成别的随机数，手机端的登录 Cookie 仍然有效（默认约 30 天）。实现见下文「登录为什么会持久」。
+- **扫码直达**：面板给出用 HTTPS EasyTier 地址生成的“登录二维码 / 地址二维码”，以及可复制的登录链接；二维码在浏览器本地用内联的 qrcodegen 生成，不经过第三方服务。
+- **官方「远程连接」页**：在 Desktop 窗口里临时绕过 `dshDesktop` 检查，用官方客户端代码原样挂载 DSH 自带的「设置 → 远程连接」页（登录链接、配对申请等），不改 `app.asar`。
+
+适用 DSH：`0.3.0-rc.2`（`engines.dsh: >=0.3.0-rc.1 <0.4.0-0`）。只在 Desktop 的 web 页面验证过。
+
+## 安装
+
+把本目录作为普通 DSH profile bundle 安装即可（本机用的是 `plugin_manager install_bundle`，或等价地 `dsh plugin --profile <name> add link:<绝对路径>`）。装好后重启桌面端（或让 profile 重新组合）。
+
+```bash
+dsh plugin --profile desktop add link:"$(pwd)"
+```
+
+装完需要**重启一次** DSH。升级到 0.2.0 后第一次打开手机页面，需要重新扫码登录一次（因为 Host authority 改成了稳定的 `127.0.0.1`，旧 Cookie 的 audience 不同）；之后正常重启就不用再扫了。
+
+## 使用
+
+1. 确认 EasyTier 已启动、手机和电脑在同一虚拟网络。在电脑上找到 EasyTier 分配给本机的 IPv4 地址。
+2. 桌面端 **设置 → EasyTier 远程访问**：地址栏填这个 IP → **保存地址**。状态变为「运行中」后，卡片上会显示：
+   - 主访问地址 `https://<你的地址>:<HTTPS端口>/`（备用 HTTP 也会显示）；
+   - 登录二维码（HTTPS 登录链接，扫码直接完成登录）；
+   - 地址二维码、登录链接复制按钮。
+3. 手机浏览器首次打开 HTTPS 地址会提示“证书不受信任/连接不是私密连接”（自签证书的正常提示），选择「高级 → 继续前往」接受即可。
+4. 下次桌面端重启后：手机直接打开同一个 HTTPS 地址（或书签）即可，无需重新扫码。桌面端 web 端口变化不影响；本插件端口已固化。
+5. 桌面端设置里还会多出官方 **远程连接** 页。注意它的访问地址/登录链接是 DSH 自己公布的 `127.0.0.1:<随机端口>`，在桌面里会提示「当前地址无法用于跨设备登录」；跨设备请用本插件面板的二维码与链接。
+
+如果忘了地址/端口：面板上一直写着当前地址和 HTTP/HTTPS 端口；`state.json` 里也有。地址保存错导致“不在本机网卡上”时，改回正确 IP 或点「恢复自动探测」再保存。
+
+## 配置
+
+Bundle 的 `cordis.patch.yml` 插入 `dsh-easyremote` 一行，可选 `config`（优先级低于面板里保存的地址与端口）：
+
+```yaml
+- id: dsh-easyremote
+  config:
+    address: 192.0.2.10   # 初始地址（面板保存后以 state.json 为准）
+    httpPort: 57380         # 首次分配时优先尝试；0 表示让系统选
+    httpsPort: 57382
+    interfacePrefix: et_    # 自动探测的网卡名前缀
+    tls: true               # false 则只开 HTTP
+    enabled: true
+```
+
+同一份 `cordis.patch.yml` 还给 DSH 自带的 `authentication-token` 与 `remote-connection` 两行设置了 `logoutRealm: dsh-easyremote`（见下）。
+
+## 持久状态放在哪
+
+- `$DSH_HOME/easyremote/state.json` — `{ version, address, httpPort, httpsPort }`。`DSH_HOME` 默认是 `~/.dsh`。删除该文件即可让插件重新自动分配端口/自动探测地址。
+- `$DSH_HOME/easyremote/tls/<address>/{cert.pem,key.pem}` — 该地址的自签证书与私钥（首次使用或快过期时生成；地址变了自动为新 IP 生成新证书）。
+- 登录 token 链接**不会**写盘或打日志：每次请求状态时通过官方 `webserver/entry-url` 事件现取。
+
+## 登录为什么会持久（实现要点）
+
+DSH 的 token 登录有三处跟“端口”绑在一起：
+
+1. **Cookie 名与签名 audience** 来自请求的 `Host`。Desktop 的 web 端口每次启动随机，所以原先反代把 Host 改写成 `127.0.0.1:<随机端口>` 会让旧 Cookie 对不上。
+2. **token 登录台账**（哪些设备登录过、是否被登出）按 `logoutRealm` 分目录；未配置时默认是 `web.protocol + web.port`，端口一变旧登录就被过滤掉。本插件在 bundle patch 里给 `authentication-token`（以及 `remote-connection`）设了固定 `logoutRealm: dsh-easyremote`。
+3. 签名密钥保存在 DSH credentials 存储里（本来就是持久的）。
+
+因此本插件把**发往上游的 Host 固定为 `127.0.0.1`、Origin 固定为 `http://127.0.0.1`**（DSH 的 loopback 信任规则允许任意 loopback authority；该地址与真实上游端口无关）。浏览器看到的仍是 `https://<EasyTier IP>:<端口>`，所以 Cookie 落在手机浏览器对应站点下；而 DSH 看到的 Host 永远一致、台账目录也一致 —— 重启后同一份 Cookie 仍能验签、命中台账。反代的 `Location` 会把上游绝对地址改写回公开的 HTTPS 源。
+
+登录链接里的启动 token 仍只在本次 Host 进程内有效，但扫一次码换来的 Cookie 可持续约 30 天（`cookieMaxAgeDays` 默认 30；可在 profile 里覆盖 `authentication-token` 的配置来调整）。
+
+## 安全边界
+
+- 只绑定你填的那个 EasyTier IP（不是 `0.0.0.0`，不碰公网）；默认端口 57380/57382。
+- 入站请求的 `Host` 必须等于本监听器的公开 authority（`<IP>:<端口>`），带 `Origin` 时必须是同一个源，否则 403 / 直接断开；`sec-fetch-site: cross-site` 原样透传由 DSH 的 fence 拒绝。这样不会把 DNS rebinding 或跨站请求洗成 loopback。
+- 转发前只把 Host/Origin/Referer 改成稳定 loopback authority；响应方向把上游绝对 `Location` 改写回公开源并去掉 `Set-Cookie` 的 `Domain=`。
+- HTTPS 为自签证书：首次连接手机浏览器会警告，接受后加密传输 token 与 Cookie。请只在自己信任的网络里使用；登录链接等同于 owner 凭据，勿外发。
+- 停用插件即关闭两个监听、移除路由和设置页；`logoutRealm` 覆盖只在加载本 bundle 时生效。
+
+## 已知限制与维护点
+
+- 依赖 0.3.0-rc.2 的内部细节：`dshDesktop` 不可配置；官方 remote-connection client bundle 的源码可 `fetch`；`window.__ModuleLoader__.load` 可临时替换；`modules.makeRequire(owner, edges, cb)`；`ctx.remote[Symbol.for('cordis.original')]` 拿到 raw 服务后可以临时给它定义 own `$mount` no-op。官方升级后若这些变了，官方「远程连接」页会启用失败（面板显示「官方页启用失败：…」），本插件自己的面板/反代/HTTPS 不受影响。
+- 自签 HTTPS 的浏览器警告无法避免（没有公共 CA 能给私有 EasyTier IP 签发）。如果需要完全无警告，可以把生成的 `cert.pem` 装进手机系统信任列表（Android：设置 → 安全 → 加密与凭据 → 安装证书；iOS：设置 → 通用 → 关于本机 → 证书信任设置）。这是可选操作。
+- 同一个监听端口只服务这一个 DSH Host；地址可随时在面板修改。
+- 官方「远程连接」页的地址/邀请基于 `webApp.getAdvertisedUrl()`（回环），所以其二维码邀请仍无法用于跨设备；跨设备登录二维码用本插件面板提供的。
+- 依赖 `node:crypto` 的 RSA 密钥生成（首次 HTTPS 启动约几十毫秒到数百毫秒）；无外部 npm 依赖（除从 DSH 运行时取得的 React 与官方 `qrcode.react` 内联的 qrcodegen）。
+
+## 目录与开发
+
+- `lib/index.js` — Host 半区（状态 API + HTTP/HTTPS/WS 反代 + 端口/地址持久化）
+- `lib/tls.js` — 纯 Node 的自签 X.509 证书生成（DER 组装 + RSA-SHA256）
+- `src/client.js` — Client 半区源码；`src/qrcodegen.js` — 从 Profile 的 `qrcode.react@4.2.0` ESM 中摘出的 Project Nayuki `qrcodegen`（MIT）
+- `scripts/build-client.mjs` — 把上面两者合成 `lib/client.js`
+- `_selftest.mjs` — Host 半区离线自测（临时数据目录；模拟 DSH fence；HTTP+HTTPS+WSS；端口固化复验）
+- `cordis.patch.yml`、`package.json`、`locale/*.json`、`icon.svg`
+
+```bash
+node scripts/build-client.mjs      # 改 src/client.js 后重建 lib/client.js
+node _selftest.mjs                 # 17 checks passed
+```
+
+## License
+
+MIT（见 `LICENSE`）。内联的 qrcodegen 版权归 Project Nayuki（MIT）。

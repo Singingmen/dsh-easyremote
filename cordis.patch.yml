@@ -1,0 +1,16 @@
+# dsh-easyremote bundle patch.
+# One Host row; its Client half is discovered through package.json dsh.client.
+- insert:
+    - id: dsh-easyremote
+      name: dsh-easyremote
+# Keep browser logins across Desktop restarts. DSH keys its token login ledger
+# by logoutRealm (falling back to the random webServer port) and its cookie
+# name/audience by the Host header. This plugin rewrites Host to a constant
+# 127.0.0.1, and these two rows get a constant logoutRealm, so a login issued
+# before a restart stays valid after the Host picks a new random port.
+- id: authentication-token
+  config:
+    logoutRealm: dsh-easyremote
+- id: remote-connection
+  config:
+    logoutRealm: dsh-easyremote

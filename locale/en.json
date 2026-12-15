@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "EasyTier remote access",
+    "description": "Publishes the Desktop DSH Host on an EasyTier address you enter in Settings → EasyTier remote access. The plugin listens only on that address, auto-assigns and persists HTTP/HTTPS ports (defaults 57380 / 57382; HTTPS uses a locally generated self-signed certificate with the IP as SAN), and shows QR codes plus copyable HTTPS login links. Device cookies survive Desktop restarts (stable loopback Host + fixed logoutRealm), so phones do not need to scan again after every restart. The official Remote connection settings page is also enabled in the Desktop window. Ports and address live in $DSH_HOME/easyremote/state.json, certificates under tls/ beside it. Disabling the plugin closes both listeners."
+  }
+}

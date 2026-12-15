@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "EasyTier 远程访问",
+    "description": "让手机经 EasyTier 虚拟网访问桌面端 DSH：在「设置 → EasyTier 远程访问」填本机 EasyTier 的 IPv4 地址即可，插件只在所填地址上监听。HTTP/HTTPS 端口自动分配并固化（默认 57380 / 57382；HTTPS 用本机自签 IP 证书），面板提供 HTTPS 登录二维码与地址二维码。登录后设备 Cookie 跨桌面端重启保留（Host 固定 127.0.0.1 + logoutRealm 固定），不用每次重启都扫码。桌面窗口还会启用官方「远程连接」设置页。端口/地址保存在 $DSH_HOME/easyremote/state.json，证书在同目录 tls/ 下。停用插件即关闭监听。"
+  }
+}

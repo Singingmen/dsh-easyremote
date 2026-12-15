@@ -1,0 +1,61 @@
+{
+  "name": "dsh-easyremote",
+  "version": "0.2.0",
+  "private": true,
+  "description": "DSH plugin: publish the Desktop Host on an EasyTier virtual-network address with stable HTTP + HTTPS ports, a persisted device login across restarts, QR login links, and the official Remote connection settings page in the Desktop window.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Singingmen",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "src",
+    "scripts",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-remote-connection"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "easytier",
+    "remote",
+    "https",
+    "reverse-proxy"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Singingmen/dsh-easyremote"
+  },
+  "homepage": "https://github.com/Singingmen/dsh-easyremote#readme",
+  "bugs": {
+    "url": "https://github.com/Singingmen/dsh-easyremote/issues"
+  }
+}
